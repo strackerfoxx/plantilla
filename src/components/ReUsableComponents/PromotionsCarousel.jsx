@@ -40,7 +40,7 @@ export default function PromotionsCarousel() {
     <>
       <div className="relative w-full max-w-5xl mx-auto overflow-hidden rounded-xl shadow-xl group">
         <div
-          className="flex transition-transform duration-500 ease-in-out h-[400px] sm:h-[500px] md:h-[600px]"
+          className="flex transition-transform duration-500 ease-in-out h-[500px] sm:h-[600px] md:h-[700px]"
           style={{ transform: `translateX(-${currentIndex * 100}%)` }}
         >
           {images.map((src, index) => (
