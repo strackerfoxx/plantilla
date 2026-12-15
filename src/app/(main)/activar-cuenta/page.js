@@ -1,5 +1,10 @@
 import ActivarCuenta from './ActivarCuenta';
+import AuthGuard from '@/components/AuthGuard';
 
 export default function ActivarCuentaPage() {
-  return <ActivarCuenta />;
+  return (
+    <AuthGuard guestOnly>
+      <ActivarCuenta />
+    </AuthGuard>
+  );
 }

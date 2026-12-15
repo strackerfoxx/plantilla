@@ -12,12 +12,12 @@ export default function AuthGuard({ children, requireAuth = false, guestOnly = f
     if (!isTokenLoaded) return
 
 if (requireAuth && !token && !fallback) {
-      router.replace("/")
+      router.replace("/agendar")
       return
     }
 
     if (guestOnly && token) {
-      router.replace("/")
+      router.replace("/agendar")
     }
   }, [isTokenLoaded, token, requireAuth, guestOnly, router, fallback, router])
 
