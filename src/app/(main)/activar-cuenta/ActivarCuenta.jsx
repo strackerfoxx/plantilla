@@ -1,7 +1,7 @@
 "use client";
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { toast, Toaster } from 'sonner';
@@ -40,9 +40,35 @@ const loginRequiredCodes = new Set([
 export default function ActivarCuenta({ activationToken }) {
   const [loading, setLoading] = useState(false);
   const [requiresLogin, setRequiresLogin] = useState(false);
+  const [activationStatus, setActivationStatus] = useState('CHECKING');
   const { login } = useClient();
   const { business } = useBusiness();
   const router = useRouter();
+
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkActivationStatus = async () => {
+      if (!activationToken) {
+        setActivationStatus('INVALID');
+        return;
+      }
+      try {
+        const { data } = await api.get(
+          `/client/activation/${encodeURIComponent(activationToken)}/status`
+        );
+        if (cancelled) return;
+        const status = data?.status || 'ERROR';
+        setActivationStatus(status);
+        setRequiresLogin(status === 'USED' || status === 'ALREADY_ACTIVATED');
+      } catch (error) {
+        console.error('Error al consultar el estado del enlace:', error);
+        if (!cancelled) setActivationStatus('ERROR');
+      }
+    };
+    checkActivationStatus();
+    return () => { cancelled = true; };
+  }, [activationToken]);
 
   const handleGoogleLogin = async () => {
     if (!business?.id) {
@@ -124,19 +150,29 @@ export default function ActivarCuenta({ activationToken }) {
             ✦
           </div>
           <CardTitle className="text-2xl sm:text-3xl">
-            {requiresLogin ? 'Tu cuenta ya está activada' : 'Activa tu cuenta'}
+            {requiresLogin ? 'Tu cuenta ya está activada' : activationStatus === 'CHECKING' ? 'Verificando enlace...' : activationStatus === 'ACTIVE' ? 'Activa tu cuenta' : 'No se puede activar la cuenta'}
           </CardTitle>
           <CardDescription className="text-base leading-relaxed">
-            {requiresLogin
-              ? 'Este enlace ya fue utilizado para activar una cuenta. Para continuar, inicia sesión con la misma cuenta de Google que vinculaste anteriormente.'
-              : 'Confirma tu identidad con Google para vincular tu cuenta y acceder a tus servicios.'}
+            {activationStatus === 'CHECKING'
+              ? 'Estamos comprobando si tu enlace sigue vigente.'
+              : requiresLogin
+                ? 'Esta cuenta ya está activada. Inicia sesión con la misma cuenta de Google que vinculaste anteriormente.'
+                : activationStatus === 'ACTIVE'
+                  ? 'Confirma tu identidad con Google para vincular tu cuenta y acceder a tus servicios.'
+                  : activationStatus === 'EXPIRED'
+                    ? 'Este enlace venció. Solicita uno nuevo al negocio.'
+                    : activationStatus === 'INVALID'
+                      ? 'Este enlace no es válido. Verifica que hayas abierto el enlace completo que te compartió el negocio.'
+                      : activationStatus === 'UNAVAILABLE'
+                        ? 'La cuenta asociada a este enlace ya no está disponible. Contacta al negocio.'
+                        : 'No pudimos comprobar el estado del enlace. Recarga la página o inténtalo de nuevo.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 px-6 pb-8 sm:px-10">
           {activationToken ? (
             <>
               <Button
-                disabled={loading}
+                disabled={loading || activationStatus !== 'ACTIVE' && !requiresLogin}
                 type="button"
                 variant="outline"
                 size="lg"
