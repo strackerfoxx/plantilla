@@ -1,7 +1,7 @@
 "use client";
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { toast, Toaster } from 'sonner';
@@ -9,6 +9,7 @@ import { auth } from '@/lib/firebase';
 import { getFirebaseErrorMessage } from '@/lib/firebase-errors';
 import api from '@/lib/api';
 import { useClient } from '@/hooks/useClient';
+import { useBusiness } from '@/hooks/useBusiness';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -27,13 +28,81 @@ const errorMessages = {
   'Activation link has expired or has already been used': 'El enlace venció o ya fue utilizado. Solicita uno nuevo al negocio.',
   'Client account has already been activated': 'Esta cuenta ya fue activada.',
   'This Google account or email is already linked to another client': 'Esta cuenta de Google o correo ya está vinculada a otro cliente.',
-  'Failed to activate client account': 'No se pudo activar la cuenta. Inténtalo de nuevo.'
+  'Failed to activate client account': 'No se pudo activar la cuenta. Inténtalo de nuevo.',
+  'Google account is not linked to a client': 'Esta cuenta de Google no está vinculada a un cliente de este negocio. Verifica que estés usando la cuenta correcta.'
 };
+
+const loginRequiredCodes = new Set([
+  'ACTIVATION_LINK_ALREADY_USED',
+  'CLIENT_ALREADY_ACTIVATED',
+]);
 
 export default function ActivarCuenta({ activationToken }) {
   const [loading, setLoading] = useState(false);
+  const [requiresLogin, setRequiresLogin] = useState(false);
+  const [activationStatus, setActivationStatus] = useState('CHECKING');
   const { login } = useClient();
+  const { business } = useBusiness();
   const router = useRouter();
+
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkActivationStatus = async () => {
+      if (!activationToken) {
+        setActivationStatus('INVALID');
+        return;
+      }
+      try {
+        const { data } = await api.get(
+          `/client/activation/${encodeURIComponent(activationToken)}/status`
+        );
+        if (cancelled) return;
+        const status = data?.status || 'ERROR';
+        setActivationStatus(status);
+        setRequiresLogin(status === 'USED' || status === 'ALREADY_ACTIVATED');
+      } catch (error) {
+        console.error('Error al consultar el estado del enlace:', error);
+        if (!cancelled) setActivationStatus('ERROR');
+      }
+    };
+    checkActivationStatus();
+    return () => { cancelled = true; };
+  }, [activationToken]);
+
+  const handleGoogleLogin = async () => {
+    if (!business?.id) {
+      toast.error('No se pudo identificar el negocio. Recarga la página e inténtalo de nuevo.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const idToken = await credential.user.getIdToken();
+      const { data } = await api.post('/client/login', {
+        idToken,
+        businessId: business.id,
+      });
+
+      if (!data?.token || !data?.client) {
+        throw new Error('El servidor no devolvió una sesión válida.');
+      }
+
+      login(data.client, data.token);
+      toast.success('Sesión iniciada. Redirigiendo...');
+      router.replace('/');
+    } catch (error) {
+      console.error('Error al iniciar sesión desde el enlace de activación:', error);
+      const code = error?.response?.data?.code;
+      const message = error?.response?.data?.msg || error?.response?.data?.message;
+      toast.error(errorMessages[message] || (code === 'GOOGLE_ACCOUNT_NOT_LINKED'
+        ? errorMessages['Google account is not linked to a client']
+        : message) || getFirebaseErrorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleActivate = async () => {
     if (!activationToken) return;
@@ -56,6 +125,14 @@ export default function ActivarCuenta({ activationToken }) {
       router.replace('/');
     } catch (error) {
       console.error('Error al activar la cuenta:', error);
+      const code = error?.response?.data?.code;
+      const nextAction = error?.response?.data?.nextAction;
+
+      if (loginRequiredCodes.has(code) && nextAction === 'LOGIN') {
+        setRequiresLogin(true);
+        return;
+      }
+
       const message = error?.response?.data?.msg || error?.response?.data?.message;
       toast.error(errorMessages[message] || message || getFirebaseErrorMessage(error));
     } finally {
@@ -72,36 +149,52 @@ export default function ActivarCuenta({ activationToken }) {
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-2xl" aria-hidden="true">
             ✦
           </div>
-          <CardTitle className="text-2xl sm:text-3xl">Activa tu cuenta</CardTitle>
+          <CardTitle className="text-2xl sm:text-3xl">
+            {requiresLogin ? 'Tu cuenta ya está activada' : activationStatus === 'CHECKING' ? 'Verificando enlace...' : activationStatus === 'ACTIVE' ? 'Activa tu cuenta' : 'No se puede activar la cuenta'}
+          </CardTitle>
           <CardDescription className="text-base leading-relaxed">
-            Confirma tu identidad con Google para vincular tu cuenta y acceder a tus servicios.
+            {activationStatus === 'CHECKING'
+              ? 'Estamos comprobando si tu enlace sigue vigente.'
+              : requiresLogin
+                ? 'Esta cuenta ya está activada. Inicia sesión con la misma cuenta de Google que vinculaste anteriormente.'
+                : activationStatus === 'ACTIVE'
+                  ? 'Confirma tu identidad con Google para vincular tu cuenta y acceder a tus servicios.'
+                  : activationStatus === 'EXPIRED'
+                    ? 'Este enlace venció. Solicita uno nuevo al negocio.'
+                    : activationStatus === 'INVALID'
+                      ? 'Este enlace no es válido. Verifica que hayas abierto el enlace completo que te compartió el negocio.'
+                      : activationStatus === 'UNAVAILABLE'
+                        ? 'La cuenta asociada a este enlace ya no está disponible. Contacta al negocio.'
+                        : 'No pudimos comprobar el estado del enlace. Recarga la página o inténtalo de nuevo.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 px-6 pb-8 sm:px-10">
           {activationToken ? (
             <>
               <Button
-                disabled={loading}
+                disabled={loading || activationStatus !== 'ACTIVE' && !requiresLogin}
                 type="button"
                 variant="outline"
                 size="lg"
                 className="relative h-12 w-full rounded-lg border-[#747775] bg-white px-3 text-sm font-medium text-[#1f1f1f] shadow-none hover:bg-[#f8fafd] hover:text-[#1f1f1f]"
-                onClick={handleActivate}
+                onClick={requiresLogin ? handleGoogleLogin : handleActivate}
               >
                 {loading ? (
                   <span className="flex items-center gap-2">
                     <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent" />
-                    Activando cuenta...
+                    {requiresLogin ? 'Iniciando sesión...' : 'Activando cuenta...'}
                   </span>
                 ) : (
                   <>
                     <GoogleIcon />
-                    Continuar con Google
+                    {requiresLogin ? 'Iniciar sesión con Google' : 'Continuar con Google'}
                   </>
                 )}
               </Button>
               <p className="text-center text-xs leading-relaxed text-muted-foreground">
-                Usa la cuenta de Google cuyo correo quieres asociar a tu perfil. El enlace es personal y de un solo uso.
+                {requiresLogin
+                  ? 'Por seguridad, el enlace de activación no permite iniciar sesión. Verificaremos tu identidad con Google.'
+                  : 'Usa la cuenta de Google cuyo correo quieres asociar a tu perfil. El enlace es personal y de un solo uso.'}
               </p>
             </>
           ) : (
